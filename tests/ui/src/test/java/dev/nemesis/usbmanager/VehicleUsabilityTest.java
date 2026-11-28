@@ -27,6 +27,14 @@ public class VehicleUsabilityTest {
     @Before public void create()throws Exception{controller=Robolectric.buildActivity(MainActivity.class).create().start().visible();activity=controller.get();set("resumed",true);}
     @After public void destroy(){controller.stop().destroy();}
     private AlertDialog picker()throws Exception{invoke("showSettings");return (AlertDialog)ShadowDialog.getLatestDialog();}
+    private Button hideKeyboardButton(AlertDialog dialog) {
+        for (View view : views(dialog.getWindow().getDecorView())) {
+            if (view instanceof Button && "Hide keyboard".contentEquals(((Button) view).getText())) {
+                return (Button) view;
+            }
+        }
+        throw new AssertionError("Missing keyboard dismissal button");
+    }
     @Test public void startupHasOnlySourceAndRememberControls()throws Exception {
         activity.getPreferences(0).edit().putString("registry_url", "").apply();
         invoke("chooseSource"); AlertDialog dialog=(AlertDialog)ShadowDialog.getLatestDialog();
@@ -43,7 +51,7 @@ public class VehicleUsabilityTest {
         fields.get(2).onEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
         assertFalse(((ShadowInputMethodManager)org.robolectric.shadow.api.Shadow.extract(keyboard)).isSoftInputVisible());
         fields.get(2).requestFocus();keyboard.showSoftInput(fields.get(2),0);
-        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).performClick();
+        hideKeyboardButton(dialog).performClick();
         assertTrue(dialog.isShowing());assertFalse(fields.get(2).hasFocus());assertFalse(((ShadowInputMethodManager)org.robolectric.shadow.api.Shadow.extract(keyboard)).isSoftInputVisible());
         fields.get(2).setText("Example"); fields.get(3).setText("260507");fields.get(4).setText("2.1");
         set("destroyed",true);dialog.getButton(-1).performClick();set("destroyed",false);
@@ -66,6 +74,42 @@ public class VehicleUsabilityTest {
         set("selected",0);invoke("chooseAction");AlertDialog picker=(AlertDialog)ShadowDialog.getLatestDialog();assertEquals(2,picker.getListView().getCount());picker.dismiss();
         set("browserQuery","EXAMPLE.APP");filter.invoke(activity,new Object[]{null});assertEquals(1,shown.size());
         set("browserQuery","missing");filter.invoke(activity,new Object[]{null});assertTrue(shown.isEmpty());assertTrue(((TextView)get("empty")).getText().toString().contains("filters"));
+    }
+
+    @Test public void settingsResizeAndKeepKeyboardActionOutsideScrollableFields() throws Exception {
+        AlertDialog dialog = picker();
+        android.view.WindowManager.LayoutParams window = dialog.getWindow().getAttributes();
+        assertEquals(ViewGroup.LayoutParams.MATCH_PARENT, window.height);
+        assertEquals(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,
+                window.softInputMode & android.view.WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST);
+        assertEquals(0, window.flags & android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        assertEquals(0, window.flags & android.view.WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM);
+
+        Button hide = hideKeyboardButton(dialog);
+        for (android.view.ViewParent parent = hide.getParent(); parent != null; parent = parent.getParent()) {
+            assertFalse("Keyboard action must stay outside the scrollable form", parent instanceof ScrollView);
+        }
+
+        EditText server = null;
+        for (View view : views(dialog.getWindow().getDecorView())) {
+            if (view instanceof EditText && "Registry HTTPS address".contentEquals(view.getContentDescription())) {
+                server = (EditText) view;
+                break;
+            }
+        }
+        assertNotNull(server);
+        String newAddress = "https://registry.example.test/api";
+        server.setText(newAddress);
+        server.requestFocus();
+        android.view.inputmethod.InputMethodManager keyboard = (android.view.inputmethod.InputMethodManager)
+                activity.getSystemService(android.content.Context.INPUT_METHOD_SERVICE);
+        keyboard.showSoftInput(server, 0);
+        server.onEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_GO);
+        ShadowInputMethodManager shadow = org.robolectric.shadow.api.Shadow.extract(keyboard);
+        assertFalse(shadow.isSoftInputVisible());
+        assertFalse(server.hasFocus());
+        assertEquals(newAddress, server.getText().toString());
+        assertTrue(dialog.isShowing());
     }
 
     @Test public void keyboardHandlesEnterAndLeavesOtherActionsAlone()throws Exception {
@@ -175,7 +219,7 @@ public class VehicleUsabilityTest {
             field.dispatchKeyEvent(new android.view.KeyEvent(android.view.KeyEvent.ACTION_UP,android.view.KeyEvent.KEYCODE_ENTER));
             assertFalse(shadow.isSoftInputVisible());assertFalse(field.hasFocus());assertTrue(dialog.isShowing());
             field.requestFocus();keyboard.showSoftInput(field,0);
-            dialog.getButton(android.content.DialogInterface.BUTTON_NEUTRAL).performClick();
+            hideKeyboardButton(dialog).performClick();
             assertFalse(shadow.isSoftInputVisible());assertFalse(field.hasFocus());assertTrue(dialog.isShowing());
         }
     }
