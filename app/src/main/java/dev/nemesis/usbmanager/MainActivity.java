@@ -664,7 +664,9 @@ public final class MainActivity extends Activity {
     private void showSettings() { sourceDialog(true); }
     private void sourceDialog(final boolean settings) {
         if (!resumed || destroyed || operations.isRunning()) return;
-        final android.app.AlertDialog.Builder builder = new android.app.AlertDialog.Builder(this, android.app.AlertDialog.THEME_HOLO_DARK);
+        // A floating dialog can stay centered over the IME instead of resizing with it on KitKat.
+        final android.app.AlertDialog.Builder builder = new android.app.AlertDialog.Builder(this,
+                settings ? android.R.style.Theme_Holo_NoActionBar : android.app.AlertDialog.THEME_HOLO_DARK);
         final Context dialogContext = builder.getContext();
         final android.widget.LinearLayout panel = new android.widget.LinearLayout(dialogContext); panel.setOrientation(LinearLayout.VERTICAL); panel.setPadding(dp(20), dp(8), dp(20), dp(8));
         final android.widget.RadioGroup sources = new android.widget.RadioGroup(dialogContext);
@@ -681,17 +683,24 @@ public final class MainActivity extends Activity {
         panel.setFocusableInTouchMode(true);
         for (int i = 0; i < advanced.getChildCount(); i++) if (advanced.getChildAt(i) instanceof android.widget.EditText) configureEditor((android.widget.EditText) advanced.getChildAt(i));
         if (settings) panel.addView(advanced);
-        android.widget.ScrollView scroll = new android.widget.ScrollView(dialogContext); scroll.addView(panel);
-        final android.app.AlertDialog dialog = builder.setTitle(settings ? "Package Manager settings" : "Choose package source").setView(scroll).setPositiveButton(settings ? "Save" : "Continue", null).setNegativeButton("Cancel", new android.content.DialogInterface.OnClickListener() {
+        android.widget.ScrollView scroll = new android.widget.ScrollView(dialogContext);
+        scroll.setFillViewport(settings);
+        scroll.addView(panel);
+        if (settings) builder.setCustomTitle(settingsHeader(dialogContext, panel));
+        else builder.setTitle("Choose package source");
+        final android.app.AlertDialog dialog = builder.setView(scroll).setPositiveButton(settings ? "Save" : "Continue", null).setNegativeButton("Cancel", new android.content.DialogInterface.OnClickListener() {
             public void onClick(android.content.DialogInterface ignored, int which) { hideKeyboard(panel); }
-        }).setNeutralButton(settings ? "Hide keyboard" : null, null).create();
+        }).create();
         dialog.setOnCancelListener(new android.content.DialogInterface.OnCancelListener() {
             public void onCancel(android.content.DialogInterface ignored) { hideKeyboard(panel); }
         });
+        android.view.Window window = dialog.getWindow();
+        window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
+                | android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        if (settings) window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN);
         choosingSource = true;
         dialogs.add(dialog); dialog.show();
-        if (settings) dialog.getButton(android.app.AlertDialog.BUTTON_NEUTRAL).setOnClickListener(new View.OnClickListener() { public void onClick(View view) { hideKeyboard(panel); } });
-        dialog.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN | android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        if (settings) window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
         dialog.setOnDismissListener(new android.content.DialogInterface.OnDismissListener() { public void onDismiss(android.content.DialogInterface ignored) { hideKeyboard(panel); dialogs.remove(dialog); choosingSource = false; monitorOperation.run(); } });
         panel.requestFocus();
         dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(new View.OnClickListener() { public void onClick(View view) {
@@ -702,6 +711,22 @@ public final class MainActivity extends Activity {
             android.content.SharedPreferences.Editor edit = getPreferences(MODE_PRIVATE).edit().putString("registry_url", address.getText().toString().trim()).putString("profile", profile.getText().toString());
             edit.putString("source", cloudSelected ? "cloud" : "usb").putBoolean("show_source_prompt", !remember.isChecked()).putString("device_vehicle", vehicle.getText().toString().trim()).putString("device_firmware", firmware.getText().toString().trim()).putString("device_nemesis", nemesis.getText().toString().trim()); edit.apply(); hideKeyboard(panel); dialog.dismiss(); if (settings) refreshBrowser();
         } });
+    }
+    private View settingsHeader(Context context, final View panel) {
+        LinearLayout header = new LinearLayout(context);
+        header.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        header.setPadding(dp(20), dp(4), dp(12), dp(4));
+        TextView title = new TextView(context);
+        title.setText("Package Manager settings");
+        title.setTextSize(20);
+        header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        Button hide = new Button(context);
+        hide.setText("Hide keyboard");
+        hide.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View view) { hideKeyboard(panel); }
+        });
+        header.addView(hide);
+        return header;
     }
     private android.widget.EditText profileField(LinearLayout panel, String label, String key) {
         TextView caption = text(label, 16, TEXT); panel.addView(caption);
@@ -735,7 +760,9 @@ public final class MainActivity extends Activity {
         });
         field.setOnEditorActionListener(new TextView.OnEditorActionListener() {
             public boolean onEditorAction(TextView view, int actionId, android.view.KeyEvent event) {
-                if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_DONE || (event != null && event.getKeyCode() == android.view.KeyEvent.KEYCODE_ENTER)) {
+                if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+                        || actionId == android.view.inputmethod.EditorInfo.IME_ACTION_GO
+                        || (event != null && event.getKeyCode() == android.view.KeyEvent.KEYCODE_ENTER)) {
                     hideKeyboard(view); return true;
                 }
                 return false;
@@ -746,14 +773,14 @@ public final class MainActivity extends Activity {
         ViewGroup root = (ViewGroup) view.getRootView();
         View focused = root.findFocus();
         android.os.IBinder token = focused == null ? view.getWindowToken() : focused.getWindowToken();
-        // Release the editor before hiding the IME so a focus update cannot reopen it.
+        // Ask while the editor still owns the input connection, then keep focus off it.
+        android.view.inputmethod.InputMethodManager keyboard = (android.view.inputmethod.InputMethodManager) view.getContext().getSystemService(INPUT_METHOD_SERVICE);
+        if (keyboard != null) keyboard.hideSoftInputFromWindow(token, 0);
         int focusability = root.getDescendantFocusability();
         root.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
         if (focused != null) focused.clearFocus();
         root.setFocusableInTouchMode(true); root.requestFocus();
         root.setDescendantFocusability(focusability);
-        android.view.inputmethod.InputMethodManager keyboard = (android.view.inputmethod.InputMethodManager) view.getContext().getSystemService(INPUT_METHOD_SERVICE);
-        if (keyboard != null) keyboard.hideSoftInputFromWindow(token, 0);
     }
     private String compatibilityWarning(PackageRecord record) {
         return CompatibilityAdvisory.describe(record, getPreferences(MODE_PRIVATE).getString("device_vehicle", ""), getPreferences(MODE_PRIVATE).getString("device_firmware", ""), getPreferences(MODE_PRIVATE).getString("device_nemesis", ""));
